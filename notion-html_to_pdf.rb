@@ -14,24 +14,51 @@ require 'uri'
 require 'pathname'
 require 'open3'
 
-# Nokogiri が利用可能かチェック（無ければ正規表現フォールバック）
-begin
-  require 'nokogiri'
-  HAVE_NOKOGIRI = true
-rescue LoadError
-  HAVE_NOKOGIRI = false
-end
-
-# rubyzip が利用可能かチェック（無ければ system 'unzip' フォールバック）
-begin
-  require 'zip'
-  HAVE_RUBYZIP = true
-rescue LoadError
-  HAVE_RUBYZIP = false
-end
-
 module NotionToPdf
+  MIN_RUBY = '3.2'
+  MIN_CHROME = 131
+
   module_function
+
+  # 動作環境を着手前に確かめ、満たさなければ直し方を示して止める。Chrome の実行ファイルを返す
+  def preflight!(chrome_path)
+    if Gem::Version.new(RUBY_VERSION) < Gem::Version.new(MIN_RUBY)
+      abort "❌ Ruby #{MIN_RUBY} 以上が必要です(現在: #{RUBY_VERSION} #{RbConfig.ruby})。\n" \
+            '   macOS は Homebrew の Ruby を使ってください(brew install ruby)。'
+    end
+
+    begin
+      ENV['BUNDLE_GEMFILE'] ||= File.expand_path('Gemfile', __dir__)
+      require 'bundler'
+      Bundler.setup(:default)
+      require 'nokogiri'
+      require 'zip'
+    rescue LoadError, StandardError => e
+      abort "❌ 必要な gem を読み込めません: #{e.message.strip}\n" \
+            "   次を実行してください: cd \"#{__dir__}\" && bundle install"
+    end
+
+    chrome = chrome_path ? File.expand_path(chrome_path) : find_chrome
+    unless chrome && File.file?(chrome) && File.executable?(chrome)
+      abort "❌ Google Chrome が見つかりません#{chrome_path ? ": #{chrome}" : ''}。\n" \
+            "   Chrome #{MIN_CHROME} 以降を入れるか、--chrome-path で実行ファイルを指定してください。"
+    end
+
+    out, status = begin
+      Open3.capture2e(chrome, '--version')
+    rescue SystemCallError => e
+      [e.message, nil]
+    end
+    major = out[/(\d+)\.\d+\.\d+/, 1]
+    unless status&.success? && major
+      abort "❌ Chrome のバージョンを確認できません: #{chrome}\n   --version の出力: #{out.strip}"
+    end
+    if major.to_i < MIN_CHROME
+      abort "❌ Chrome #{MIN_CHROME} 以降が必要です(現在: #{out.strip})。\n   Chrome を更新してください。"
+    end
+
+    chrome
+  end
 
   def find_chrome
     candidates = [
@@ -85,47 +112,32 @@ module NotionToPdf
   end
 
   def extract_zip(zip_path, target_dir)
-    if HAVE_RUBYZIP
-      target_root = File.expand_path(target_dir) + File::SEPARATOR
-      Zip::File.open(zip_path) do |zip_file|
-        zip_file.each do |entry|
-          # Notion の ZIP は UTF-8 フラグ無しの UTF-8 名
-          name = entry.name.dup.force_encoding('UTF-8').unicode_normalize(:nfc)
-          fpath = File.expand_path(File.join(target_dir, name))
-          raise "不正なZIPエントリです (Zip Slip防止): #{name}" unless fpath.start_with?(target_root)
+    target_root = File.expand_path(target_dir) + File::SEPARATOR
+    Zip::File.open(zip_path) do |zip_file|
+      zip_file.each do |entry|
+        # Notion の ZIP は UTF-8 フラグ無しの UTF-8 名
+        name = entry.name.dup.force_encoding('UTF-8').unicode_normalize(:nfc)
+        fpath = File.expand_path(File.join(target_dir, name))
+        raise "不正なZIPエントリです (Zip Slip防止): #{name}" unless fpath.start_with?(target_root)
 
-          if entry.directory?
-            FileUtils.mkdir_p(fpath)
-            next
-          end
-          FileUtils.mkdir_p(File.dirname(fpath))
-          # rubyzip 2.x / 3.x で extract の引数仕様が違うため、ストリームから書き出す
-          File.open(fpath, 'wb') { |out| entry.get_input_stream { |is| IO.copy_stream(is, out) } } unless File.exist?(fpath)
+        if entry.directory?
+          FileUtils.mkdir_p(fpath)
+          next
         end
+        FileUtils.mkdir_p(File.dirname(fpath))
+        # extract の引数仕様は版で変わるため、ストリームから書き出す
+        File.open(fpath, 'wb') { |out| entry.get_input_stream { |is| IO.copy_stream(is, out) } } unless File.exist?(fpath)
       end
-    else
-      system('unzip', '-q', zip_path, '-d', target_dir) || raise("ZIP解凍に失敗しました: #{zip_path}")
     end
   end
 
   def extract_title(html_content, fallback_name)
-    if HAVE_NOKOGIRI
-      doc = Nokogiri::HTML(html_content, nil, 'UTF-8')
-      t = doc.at_css('h1.page-title')&.text&.strip
-      return t if t && !t.empty?
+    doc = Nokogiri::HTML(html_content, nil, 'UTF-8')
+    t = doc.at_css('h1.page-title')&.text&.strip
+    return t if t && !t.empty?
 
-      t = doc.at_css('title')&.text&.strip
-      return t if t && !t.empty?
-    else
-      if html_content =~ %r{<h1[^>]*class=["'][^"']*page-title[^"']*["'][^>]*>(.*?)</h1>}im
-        t = Regexp.last_match(1).gsub(/<[^>]+>/, '').strip
-        return t unless t.empty?
-      end
-      if html_content =~ %r{<title>(.*?)</title>}im
-        t = Regexp.last_match(1).gsub(/<[^>]+>/, '').strip
-        return t unless t.empty?
-      end
-    end
+    t = doc.at_css('title')&.text&.strip
+    return t if t && !t.empty?
 
     # Notionの末尾32文字の16進ハッシュを除去したファイル名
     clean_name = fallback_name.sub(/\s+[0-9a-fA-F]{32}$/, '').strip
@@ -142,10 +154,25 @@ module NotionToPdf
 
   def extract_internal_links(html_content, file_dir)
     links = []
-    if HAVE_NOKOGIRI
-      doc = Nokogiri::HTML(html_content, nil, 'UTF-8')
-      # 1. figure.link-to-page や .link-to-page 内の正式なサブページ導線リンク
-      doc.css('figure.link-to-page a[href], .link-to-page a[href]').each do |a|
+    doc = Nokogiri::HTML(html_content, nil, 'UTF-8')
+    # 1. figure.link-to-page や .link-to-page 内の正式なサブページ導線リンク
+    doc.css('figure.link-to-page a[href], .link-to-page a[href]').each do |a|
+      href = a['href']
+      next if href.nil? || href.start_with?('#', 'http://', 'https://', 'mailto:')
+
+      clean_href = href.split('?').first.split('#').first
+      next unless clean_href.downcase.end_with?('.html')
+
+      unquoted = URI::DEFAULT_PARSER.unescape(clean_href)
+      abs_target = File.expand_path(File.join(file_dir, unquoted)).unicode_normalize(:nfc)
+      links << abs_target
+    end
+
+    # 2. 段落全体が単独のページリンクになっているもの (Notionエクスポートの別形式対応)
+    doc.css('p > a[href]').each do |a|
+      p_node = a.parent
+      non_link_text = p_node.children.reject { |c| c == a }.map(&:text).join.strip
+      if non_link_text.empty? && (a['data-notion-page-id'] || a.at_css('.icon'))
         href = a['href']
         next if href.nil? || href.start_with?('#', 'http://', 'https://', 'mailto:')
 
@@ -156,46 +183,12 @@ module NotionToPdf
         abs_target = File.expand_path(File.join(file_dir, unquoted)).unicode_normalize(:nfc)
         links << abs_target
       end
-
-      # 2. 段落全体が単独のページリンクになっているもの (Notionエクスポートの別形式対応)
-      doc.css('p > a[href]').each do |a|
-        p_node = a.parent
-        non_link_text = p_node.children.reject { |c| c == a }.map(&:text).join.strip
-        if non_link_text.empty? && (a['data-notion-page-id'] || a.at_css('.icon'))
-          href = a['href']
-          next if href.nil? || href.start_with?('#', 'http://', 'https://', 'mailto:')
-
-          clean_href = href.split('?').first.split('#').first
-          next unless clean_href.downcase.end_with?('.html')
-
-          unquoted = URI::DEFAULT_PARSER.unescape(clean_href)
-          abs_target = File.expand_path(File.join(file_dir, unquoted)).unicode_normalize(:nfc)
-          links << abs_target
-        end
-      end
-    else
-      # 正規表現フォールバック: link-to-page クラスを持つブロック内のリンクのみ抽出
-      html_content.scan(%r{<(?:figure|div|p)\b[^>]*class=["'][^"']*link-to-page[^"']*["'][^>]*>\s*<a\b[^>]*\bhref=["']([^"'#]+\.html)(?:#[^"']*)?["']}i) do |match|
-        raw_href = match.first
-        unquoted = URI::DEFAULT_PARSER.unescape(raw_href)
-        abs_target = File.expand_path(File.join(file_dir, unquoted)).unicode_normalize(:nfc)
-        links << abs_target
-      end
     end
     links.uniq
   end
 
   def extract_styles(html_content)
-    if HAVE_NOKOGIRI
-      doc = Nokogiri::HTML(html_content, nil, 'UTF-8')
-      doc.css('style').map(&:inner_html)
-    else
-      styles = []
-      html_content.scan(/<style\b[^>]*>(.*?)<\/style>/im) do |m|
-        styles << m.first
-      end
-      styles
-    end
+    Nokogiri::HTML(html_content, nil, 'UTF-8').css('style').map(&:inner_html)
   end
 
   def get_image_size(path)
@@ -287,14 +280,9 @@ module NotionToPdf
     h
   end
 
-  def convert(input_path, output_pdf: nil, include_toc: false, margin: true, open_toggles: true, show_subpage_covers: false, header_footer: true, header: true, footer: true, header_title: nil, header_align: 'right', chrome_path: nil, auto_open: false)
+  def convert(input_path, output_pdf: nil, include_toc: false, margin: true, open_toggles: true, show_subpage_covers: false, header_footer: true, header: true, footer: true, header_title: nil, header_align: 'right', chrome_path:, auto_open: false)
     input_path = clean_terminal_path(input_path)
     raise "指定されたファイルまたはフォルダが存在しません: #{input_path}" unless File.exist?(input_path)
-
-    chrome_bin = chrome_path || find_chrome
-    if chrome_bin.nil? || !File.exist?(chrome_bin)
-      raise "Google Chrome が見つかりませんでした。\n/Applications/Google Chrome.app がインストールされていることを確認してください。"
-    end
 
     temp_dir = nil
     master_html_path = nil
@@ -945,324 +933,197 @@ module NotionToPdf
         is_subpage = p[:depth] > 0
         hide_cover = is_subpage && !show_subpage_covers
 
-        if HAVE_NOKOGIRI
-          doc = Nokogiri::HTML.fragment(content)
-          article = doc.at_css('article') || doc.at_css('body') || doc
+        doc = Nokogiri::HTML.fragment(content)
+        article = doc.at_css('article') || doc.at_css('body') || doc
 
-          # サブページのヘッダ画像を除去
-          if hide_cover
-            article.css('img.page-cover-image, .page-cover-image').remove
-            article.css('.page-header-icon-with-cover').each do |el|
-              el['class'] = el['class'].gsub(/\bpage-header-icon-with-cover\b/, '').strip
-            end
+        # サブページのヘッダ画像を除去
+        if hide_cover
+          article.css('img.page-cover-image, .page-cover-image').remove
+          article.css('.page-header-icon-with-cover').each do |el|
+            el['class'] = el['class'].gsub(/\bpage-header-icon-with-cover\b/, '').strip
           end
+        end
 
-          # サブページヘッダ画像が非表示設定の場合のみ、data-notion-page-icon およびアイコンを削除
-          if hide_cover
-            article.remove_attribute('data-notion-page-icon')
+        # サブページヘッダ画像が非表示設定の場合のみ、data-notion-page-icon およびアイコンを削除
+        if hide_cover
+          article.remove_attribute('data-notion-page-icon')
 
-            # サブページのヘッダー内アイコン (.page-header-icon) の削除
-            article.css('.page-header-icon, .page-header-icon-with-cover').each(&:remove)
+          # サブページのヘッダー内アイコン (.page-header-icon) の削除
+          article.css('.page-header-icon, .page-header-icon-with-cover').each(&:remove)
 
-            # サブページ内のリンク（.link-to-page 等）内の 🪙 アイコンの削除
-            article.css('.link-to-page, a').each do |container|
-              container.css('.icon[data-emoji="🪙"]').remove
-              container.xpath('.//span[contains(@class, "icon") and text()="🪙"]').remove
-            end
+          # サブページ内のリンク（.link-to-page 等）内の 🪙 アイコンの削除
+          article.css('.link-to-page, a').each do |container|
+            container.css('.icon[data-emoji="🪙"]').remove
+            container.xpath('.//span[contains(@class, "icon") and text()="🪙"]').remove
           end
+        end
 
-          # トグルを展開
-          if open_toggles
-            article.css('details').each { |d| d['open'] = '' }
-          end
+        # トグルを展開
+        if open_toggles
+          article.css('details').each { |d| d['open'] = '' }
+        end
 
-          # 画像・メディアの src を絶対 file:// URI に解決
-          article.css('img, video, audio, source').each do |el|
-            src = el['src']
-            next if src.nil? || src.start_with?('http://', 'https://', 'data:', 'file://', '//')
+        # 画像・メディアの src を絶対 file:// URI に解決
+        article.css('img, video, audio, source').each do |el|
+          src = el['src']
+          next if src.nil? || src.start_with?('http://', 'https://', 'data:', 'file://', '//')
 
-            clean_src = src.split('?').first.split('#').first
-            unquoted = URI::DEFAULT_PARSER.unescape(clean_src)
-            abs_asset = fs_path(File.expand_path(File.join(page_dir, unquoted)))
-            el['src'] = to_file_uri(abs_asset) if File.exist?(abs_asset)
-          end
+          clean_src = src.split('?').first.split('#').first
+          unquoted = URI::DEFAULT_PARSER.unescape(clean_src)
+          abs_asset = fs_path(File.expand_path(File.join(page_dir, unquoted)))
+          el['src'] = to_file_uri(abs_asset) if File.exist?(abs_asset)
+        end
 
-          # インラインスタイルの url(...) を解決
-          article.css('[style]').each do |el|
-            style = el['style']
-            next unless style =~ /url\(/i
+        # インラインスタイルの url(...) を解決
+        article.css('[style]').each do |el|
+          style = el['style']
+          next unless style =~ /url\(/i
 
-            new_style = style.gsub(/url\((["']?)([^"')\s]+)(["']?\))/i) do
-              prefix = "url(#{Regexp.last_match(1)}"
-              raw_url = Regexp.last_match(2)
-              suffix = "#{Regexp.last_match(3)})"
-              if raw_url.start_with?('http://', 'https://', 'data:', 'file://', '//')
-                Regexp.last_match(0)
-              else
-                clean_url = raw_url.split('?').first.split('#').first
-                unquoted = URI::DEFAULT_PARSER.unescape(clean_url)
-                abs_asset = fs_path(File.expand_path(File.join(page_dir, unquoted)))
-                File.exist?(abs_asset) ? "#{prefix}#{to_file_uri(abs_asset)}#{suffix}" : Regexp.last_match(0)
-              end
-            end
-            el['style'] = new_style
-          end
-
-          # ページ間リンクをアンカーリンク (#page-xxx) に書き換え
-          article.css('a[href]').each do |a|
-            href = a['href']
-            next if href.nil? || href.start_with?('#', 'http://', 'https://', 'mailto:')
-
-            clean_href = href.split('#').first
-            unquoted = URI::DEFAULT_PARSER.unescape(clean_href)
-            abs_target = File.expand_path(File.join(page_dir, unquoted)).unicode_normalize(:nfc)
-
-            if path_to_id.key?(abs_target)
-              a['href'] = "#page-#{path_to_id[abs_target]}"
-            elsif File.exist?(abs_target)
-              a['href'] = to_file_uri(abs_target)
-            end
-          end
-
-          # 単独のページリンクやメンションを含む段落 <p> を figure.link-to-page に正規化
-          article.css('p').each do |p_node|
-            link = p_node.at_css('> a')
-            next unless link
-
-            non_link_text = p_node.children.reject { |c| c == link }.map(&:text).join.strip
-            if non_link_text.empty? && (link['data-notion-page-id'] || link.at_css('.icon'))
-              p_node.name = 'figure'
-              classes = (p_node['class'] || '').split
-              classes << 'link-to-page' unless classes.include?('link-to-page')
-              p_node['class'] = classes.join(' ')
-            end
-          end
-
-          # 意図的な改ページマーカー（[改ページ], [pagebreak], ---pagebreak---, <pagebreak> 等）の変換
-          article.css('p, pre, div').each do |node|
-            text = node.text.strip
-            if text =~ /\A\s*(?:\[(?:pagebreak|改ページ|pb)\]|---+pagebreak---+|===+pagebreak===+|<pagebreak>)\s*\z/i
-              node.name = 'div'
-              node.inner_html = ''
-              node['class'] = 'force-page-break'
-              node.remove_attribute('id')
-              node.remove_attribute('style')
-            end
-          end
-
-          # コールアウト内のテキストと画像のセット化・分割処理
-          # コールアウト全体が1ページで表示できる場合は分割せず維持
-          # 複数ページに渡る場合のみ画像単位でコールアウトを分割
-          article.css('.callout').to_a.each do |callout|
-            figures = get_callout_figures(callout)
-            next if figures.empty?
-
-            est_h = estimate_callout_height(callout, page_dir)
-
-            if est_h <= 650.0 || figures.size <= 1
-              # コールアウト全体が1ページで表示できる、または画像が1件のみの場合は分割しない
-              classes = (callout['class'] || '').split
-              classes << 'callout-atomic' unless classes.include?('callout-atomic')
-              callout['class'] = classes.join(' ')
-            else
-              # 複数ページに渡って表示される場合は画像ごとにコールアウト自体を分割
-              icon_div = callout.at_css('> div:first-child:not(:last-child)')
-              body_div = callout.element_children.last
-              next unless body_div
-
-              children = body_div.element_children.to_a
-              segments = []
-              current_segment = []
-
-              children.each do |child|
-                current_segment << child
-                if child.name == 'figure' || child.at_css('img:not(.icon):not(.notion-static-icon)')
-                  segments << current_segment
-                  current_segment = []
-                end
-              end
-
-              if !current_segment.empty?
-                if segments.empty?
-                  segments << current_segment
-                else
-                  segments.last.concat(current_segment)
-                end
-              end
-
-              next if segments.size <= 1
-
-              # 各セグメントから独立したコールアウトを生成
-              new_callouts = segments.each_with_index.map do |seg, idx|
-                new_aside = Nokogiri::XML::Node.new('aside', doc)
-                callout.attributes.each do |attr_name, attr_val|
-                  new_aside[attr_name] = attr_val.value
-                end
-                classes = (new_aside['class'] || '').split
-                classes << 'callout-atomic' unless classes.include?('callout-atomic')
-                new_aside['class'] = classes.join(' ')
-
-                # 1つ目の分割コールアウトには元のアイコンを含める
-                new_aside.add_child(icon_div.dup) if idx.zero? && icon_div
-
-                new_body = Nokogiri::XML::Node.new('div', doc)
-                body_div.attributes.each do |attr_name, attr_val|
-                  new_body[attr_name] = attr_val.value
-                end
-                seg.each { |el| new_body.add_child(el) }
-                new_aside.add_child(new_body)
-
-                new_aside
-              end
-
-              new_callouts.each { |nc| callout.add_previous_sibling(nc) }
-              callout.remove
-            end
-          end
-
-          # 末尾の空段落を除去 (ページ末にはみ出すと白紙ページになる)
-          article.css('.page-body').each do |pb|
-            while (last = pb.element_children.last) && last.name == 'p' && last.text.strip.empty? && !last.at_css('img')
-              last.remove
-            end
-          end
-
-          # 太字だけの短い段落を見出し相当として扱う (直後のブロックと泣き別れさせない)
-          article.css('.page-body > p').each do |p_node|
-            kids = p_node.children.reject { |c| c.text? && c.text.strip.empty? }
-            next unless kids.size == 1 && %w[strong b].include?(kids[0].name)
-            next if p_node.text.strip.empty? || p_node.text.strip.length > 40
-
-            p_node['class'] = ((p_node['class'] || '').split + ['pseudo-heading']).uniq.join(' ')
-          end
-
-          body_html = article.to_html(save_with: Nokogiri::XML::Node::SaveOptions::AS_HTML)
-        else
-          # Nokogiri がない場合の正規表現フォールバック
-          body_html = if content =~ %r{(<article\b[^>]*>.*?</article>)}im
-                        Regexp.last_match(1)
-                      elsif content =~ %r{<body\b[^>]*>(.*?)</body>}im
-                        Regexp.last_match(1)
-                      else
-                        content
-                      end
-
-          # サブページのヘッダ画像を除去
-          if hide_cover
-            body_html = body_html.gsub(%r{<img\b[^>]*class=["'][^"']*page-cover-image[^"']*["'][^>]*>}i, '')
-            body_html = body_html.gsub(/\bpage-header-icon-with-cover\b/, '')
-          end
-
-          # サブページヘッダ画像が非表示設定の場合のみ、data-notion-page-icon およびアイコンを削除
-          if hide_cover
-            body_html = body_html.gsub(/\s*data-notion-page-icon=["'][^"']*["']/i, '')
-            body_html = body_html.gsub(%r{<div\b[^>]*class=["'][^"']*page-header-icon[^"']*["'][^>]*>.*?</div>}im, '')
-            body_html = body_html.gsub(%r{<span\b[^>]*class=["'][^"']*icon[^"']*["'][^>]*data-emoji=["']🪙["'][^>]*></span>}i, '')
-            body_html = body_html.gsub(%r{<span\b[^>]*class=["'][^"']*icon[^"']*["'][^>]*>🪙</span>}i, '')
-          end
-
-          if open_toggles
-            body_html = body_html.gsub(/<details(?![^>]*\bopen\b)/i, '<details open=""')
-          end
-
-          # src の解決
-          body_html = body_html.gsub(/(\bsrc=["'])([^"'\s>]+)(["'])/i) do
-            attr = Regexp.last_match(1)
+          new_style = style.gsub(/url\((["']?)([^"')\s]+)(["']?\))/i) do
+            prefix = "url(#{Regexp.last_match(1)}"
             raw_url = Regexp.last_match(2)
-            quote = Regexp.last_match(3)
+            suffix = "#{Regexp.last_match(3)})"
             if raw_url.start_with?('http://', 'https://', 'data:', 'file://', '//')
               Regexp.last_match(0)
             else
               clean_url = raw_url.split('?').first.split('#').first
               unquoted = URI::DEFAULT_PARSER.unescape(clean_url)
-              abs_asset = File.expand_path(File.join(page_dir, unquoted))
-              File.exist?(abs_asset) ? "#{attr}#{to_file_uri(abs_asset)}#{quote}" : Regexp.last_match(0)
-            end
-          end
-
-          # url(...) の解決
-          body_html = body_html.gsub(/(\burl\(["']?)([^"')\s]+)(["']?\))/i) do
-            prefix = Regexp.last_match(1)
-            raw_url = Regexp.last_match(2)
-            suffix = Regexp.last_match(3)
-            if raw_url.start_with?('http://', 'https://', 'data:', 'file://', '//')
-              Regexp.last_match(0)
-            else
-              clean_url = raw_url.split('?').first.split('#').first
-              unquoted = URI::DEFAULT_PARSER.unescape(clean_url)
-              abs_asset = File.expand_path(File.join(page_dir, unquoted))
+              abs_asset = fs_path(File.expand_path(File.join(page_dir, unquoted)))
               File.exist?(abs_asset) ? "#{prefix}#{to_file_uri(abs_asset)}#{suffix}" : Regexp.last_match(0)
             end
           end
+          el['style'] = new_style
+        end
 
-          # a href の書き換え
-          body_html = body_html.gsub(/(<a\b[^>]*\bhref=["'])([^"']+)(["'])/i) do
-            prefix = Regexp.last_match(1)
-            raw_url = Regexp.last_match(2)
-            suffix = Regexp.last_match(3)
-            if raw_url.start_with?('#', 'http://', 'https://', 'mailto:')
-              Regexp.last_match(0)
-            else
-              clean_url = raw_url.split('#').first
-              unquoted = URI::DEFAULT_PARSER.unescape(clean_url)
-              abs_target = File.expand_path(File.join(page_dir, unquoted)).unicode_normalize(:nfc)
-              if path_to_id.key?(abs_target)
-                "#{prefix}#page-#{path_to_id[abs_target]}#{suffix}"
-              elsif File.exist?(abs_target)
-                "#{prefix}#{to_file_uri(abs_target)}#{suffix}"
-              else
-                Regexp.last_match(0)
+        # ページ間リンクをアンカーリンク (#page-xxx) に書き換え
+        article.css('a[href]').each do |a|
+          href = a['href']
+          next if href.nil? || href.start_with?('#', 'http://', 'https://', 'mailto:')
+
+          clean_href = href.split('#').first
+          unquoted = URI::DEFAULT_PARSER.unescape(clean_href)
+          abs_target = File.expand_path(File.join(page_dir, unquoted)).unicode_normalize(:nfc)
+
+          if path_to_id.key?(abs_target)
+            a['href'] = "#page-#{path_to_id[abs_target]}"
+          elsif File.exist?(abs_target)
+            a['href'] = to_file_uri(abs_target)
+          end
+        end
+
+        # 単独のページリンクやメンションを含む段落 <p> を figure.link-to-page に正規化
+        article.css('p').each do |p_node|
+          link = p_node.at_css('> a')
+          next unless link
+
+          non_link_text = p_node.children.reject { |c| c == link }.map(&:text).join.strip
+          if non_link_text.empty? && (link['data-notion-page-id'] || link.at_css('.icon'))
+            p_node.name = 'figure'
+            classes = (p_node['class'] || '').split
+            classes << 'link-to-page' unless classes.include?('link-to-page')
+            p_node['class'] = classes.join(' ')
+          end
+        end
+
+        # 意図的な改ページマーカー（[改ページ], [pagebreak], ---pagebreak---, <pagebreak> 等）の変換
+        article.css('p, pre, div').each do |node|
+          text = node.text.strip
+          if text =~ /\A\s*(?:\[(?:pagebreak|改ページ|pb)\]|---+pagebreak---+|===+pagebreak===+|<pagebreak>)\s*\z/i
+            node.name = 'div'
+            node.inner_html = ''
+            node['class'] = 'force-page-break'
+            node.remove_attribute('id')
+            node.remove_attribute('style')
+          end
+        end
+
+        # コールアウト内のテキストと画像のセット化・分割処理
+        # コールアウト全体が1ページで表示できる場合は分割せず維持
+        # 複数ページに渡る場合のみ画像単位でコールアウトを分割
+        article.css('.callout').to_a.each do |callout|
+          figures = get_callout_figures(callout)
+          next if figures.empty?
+
+          est_h = estimate_callout_height(callout, page_dir)
+
+          if est_h <= 650.0 || figures.size <= 1
+            # コールアウト全体が1ページで表示できる、または画像が1件のみの場合は分割しない
+            classes = (callout['class'] || '').split
+            classes << 'callout-atomic' unless classes.include?('callout-atomic')
+            callout['class'] = classes.join(' ')
+          else
+            # 複数ページに渡って表示される場合は画像ごとにコールアウト自体を分割
+            icon_div = callout.at_css('> div:first-child:not(:last-child)')
+            body_div = callout.element_children.last
+            next unless body_div
+
+            children = body_div.element_children.to_a
+            segments = []
+            current_segment = []
+
+            children.each do |child|
+              current_segment << child
+              if child.name == 'figure' || child.at_css('img:not(.icon):not(.notion-static-icon)')
+                segments << current_segment
+                current_segment = []
               end
             end
-          end
-        end
 
-        unless HAVE_NOKOGIRI
-          # 単独のページリンク段落を figure.link-to-page に正規化
-          body_html = body_html.gsub(%r{<p\b([^>]*)>\s*(<a\b[^>]*(?:data-notion-page-id|class=["'][^"']*icon)[^>]*>.*?</a>)\s*</p>}im) do
-            attrs = Regexp.last_match(1)
-            link_content = Regexp.last_match(2)
-            clean_attrs = attrs.gsub(/\bclass=["'][^"']*["']/i, '')
-            %(<figure class="link-to-page"#{clean_attrs}>#{link_content}</figure>)
-          end
-
-          # 意図的な改ページマーカーの変換
-          body_html = body_html.gsub(%r{<(?:p|pre|div)\b[^>]*>\s*(?:<code>)?\s*(?:\[(?:pagebreak|改ページ|pb)\]|---+pagebreak---+|===+pagebreak===+|<pagebreak>)\s*(?:</code>)?\s*</(?:p|pre|div)>}i, '<div class="force-page-break"></div>')
-
-          # コールアウト内のテキストと直下の画像をセット化・分割
-          body_html = body_html.gsub(%r{(<aside\b([^>]*)class=["']([^"']*callout[^"']*)["']([^>]*)>)(.*?)(</aside>)}m) do
-            full_aside = Regexp.last_match(0)
-            before_class = Regexp.last_match(2)
-            classes = Regexp.last_match(3)
-            after_class = Regexp.last_match(4)
-            c_body = Regexp.last_match(5)
-            c_close = Regexp.last_match(6)
-
-            fig_count = c_body.scan(/<figure\b/i).size
-            text_chars = c_body.gsub(/<[^>]+>/, '').strip.length
-            est_h = 40.0 + (fig_count * 250.0) + ((text_chars / 35.0) * 20.0)
-
-            if est_h <= 650.0 || fig_count <= 1
-              classes_with_atomic = "#{classes} callout-atomic"
-              %(<aside #{before_class}class="#{classes_with_atomic}"#{after_class}>#{c_body}#{c_close})
-            else
-              # 複数ページに渡る場合は2つ目以降の画像ごとにコールアウトを分割
-              pairs = c_body.split(/(?<=<\/figure>)/i)
-              new_callouts = pairs.map.with_index do |part, idx|
-                part_trimmed = part.strip
-                next nil if part_trimmed.empty?
-
-                content = if idx.zero?
-                            part_trimmed
-                          else
-                            part_trimmed.sub(%r{<div\b[^>]*class=["'][^"']*icon[^"']*["'][^>]*>.*?</div>}im, '')
-                          end
-                %(<aside #{before_class}class="#{classes} callout-atomic"#{after_class}>#{content}#{c_close})
-              end.compact
-              new_callouts.empty? ? full_aside : new_callouts.join("\n")
+            if !current_segment.empty?
+              if segments.empty?
+                segments << current_segment
+              else
+                segments.last.concat(current_segment)
+              end
             end
+
+            next if segments.size <= 1
+
+            # 各セグメントから独立したコールアウトを生成
+            new_callouts = segments.each_with_index.map do |seg, idx|
+              new_aside = Nokogiri::XML::Node.new('aside', doc)
+              callout.attributes.each do |attr_name, attr_val|
+                new_aside[attr_name] = attr_val.value
+              end
+              classes = (new_aside['class'] || '').split
+              classes << 'callout-atomic' unless classes.include?('callout-atomic')
+              new_aside['class'] = classes.join(' ')
+
+              # 1つ目の分割コールアウトには元のアイコンを含める
+              new_aside.add_child(icon_div.dup) if idx.zero? && icon_div
+
+              new_body = Nokogiri::XML::Node.new('div', doc)
+              body_div.attributes.each do |attr_name, attr_val|
+                new_body[attr_name] = attr_val.value
+              end
+              seg.each { |el| new_body.add_child(el) }
+              new_aside.add_child(new_body)
+
+              new_aside
+            end
+
+            new_callouts.each { |nc| callout.add_previous_sibling(nc) }
+            callout.remove
           end
         end
+
+        # 末尾の空段落を除去 (ページ末にはみ出すと白紙ページになる)
+        article.css('.page-body').each do |pb|
+          while (last = pb.element_children.last) && last.name == 'p' && last.text.strip.empty? && !last.at_css('img')
+            last.remove
+          end
+        end
+
+        # 太字だけの短い段落を見出し相当として扱う (直後のブロックと泣き別れさせない)
+        article.css('.page-body > p').each do |p_node|
+          kids = p_node.children.reject { |c| c.text? && c.text.strip.empty? }
+          next unless kids.size == 1 && %w[strong b].include?(kids[0].name)
+          next if p_node.text.strip.empty? || p_node.text.strip.length > 40
+
+          p_node['class'] = ((p_node['class'] || '').split + ['pseudo-heading']).uniq.join(' ')
+        end
+
+        body_html = article.to_html(save_with: Nokogiri::XML::Node::SaveOptions::AS_HTML)
 
         # コールアウト内の不要なタグ間改行（white-space: pre-wrap 下で空白行化するもの）を除去
         body_html = body_html.gsub(/(<aside\b[^>]*class=["'][^"']*callout[^"']*["'][^>]*>.*?<\/aside>)/m) do |callout_chunk|
@@ -1286,20 +1147,11 @@ module NotionToPdf
       # トップページの meta タグ（data-notion-page-icon 等）を保持
       top_meta_tags = []
       if (top_page = ordered_pages.first)
-        if HAVE_NOKOGIRI
-          top_doc = Nokogiri::HTML(top_page[:raw_content])
-          icon_meta = top_doc.at_css('meta[name="data-notion-page-icon"]')
-          top_meta_tags << icon_meta.to_html if icon_meta
-          fav_icon = top_doc.at_css('link[rel="icon"]')
-          top_meta_tags << fav_icon.to_html if fav_icon
-        else
-          if top_page[:raw_content] =~ /(<meta\b[^>]*name=["']data-notion-page-icon["'][^>]*>)/i
-            top_meta_tags << Regexp.last_match(1)
-          end
-          if top_page[:raw_content] =~ /(<link\b[^>]*rel=["']icon["'][^>]*>)/i
-            top_meta_tags << Regexp.last_match(1)
-          end
-        end
+        top_doc = Nokogiri::HTML(top_page[:raw_content])
+        icon_meta = top_doc.at_css('meta[name="data-notion-page-icon"]')
+        top_meta_tags << icon_meta.to_html if icon_meta
+        fav_icon = top_doc.at_css('link[rel="icon"]')
+        top_meta_tags << fav_icon.to_html if fav_icon
       end
 
       # 読込時に印刷と同じ幅で各ブロックの高さを計測し、
@@ -1401,7 +1253,7 @@ module NotionToPdf
       puts "   出力先: #{output_pdf}"
 
       cmd = [
-        chrome_bin,
+        chrome_path,
         '--headless=new',
         '--disable-gpu',
         '--allow-file-access-from-files',
@@ -1523,6 +1375,7 @@ if __FILE__ == $PROGRAM_NAME
   end
 
   parser.parse!
+  chrome_bin = NotionToPdf.preflight!(options[:chrome_path])
 
   input_path = ARGV.shift
   if input_path.nil? || input_path.strip.empty?
@@ -1565,7 +1418,7 @@ if __FILE__ == $PROGRAM_NAME
       footer: options[:footer],
       header_title: options[:header_title],
       header_align: options[:header_align],
-      chrome_path: options[:chrome_path],
+      chrome_path: chrome_bin,
       auto_open: options[:auto_open]
     )
   rescue StandardError => e

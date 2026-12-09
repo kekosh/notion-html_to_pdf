@@ -21,22 +21,33 @@ Notion純正のPDFエクスポート機能やブラウザ印刷では以下の�
 
 ### 2.1 動作環境
 - **対応OS**: macOS（推奨・最適化済み）、Linux
-- **実行ランタイム**: Ruby 2.6 以上
+- **実行ランタイム**: Ruby 3.2 以上
+  - nokogiri 1.19 のビルド済み gem が Ruby 3.2 以上を要求する（rubyzip 3.x は 3.0 以上）。
+  - macOS 標準の Ruby（`/usr/bin/ruby`、2.6）では動かない。Homebrew の Ruby を使う。
 
 ### 2.2 外部依存ソフトウェア
 | ソフトウェア / コマンド | 必須 / 任意 | 用途 | 補足 |
 | :--- | :---: | :--- | :--- |
-| **Google Chrome** (または Chromium / Canary / Brave) | **必須** | PDFレンダリングエンジン | `--headless=new` オプション対応バージョン（※CSS Paged Mediaによるヘッダー・フッター出力には Chrome 131 以降を推奨） |
+| **Google Chrome** (または Chromium / Canary / Brave) | **必須** | PDFレンダリングエンジン | 131 以降。ヘッダー・フッター（CSS Paged Media のマージンボックス）に要る |
+| **Cコンパイラ・make** | 必須 (インストール時) | `racc`（nokogiri の依存）のビルド | macOS は Xcode Command Line Tools、Linux は gcc・make |
 | **sips** | 任意 (macOS標準) | 画像寸法（幅・高さ）の取得 | コールアウト内の改ページ予測計算に使用 |
-| **unzip** | 任意 (OS標準) | ZIPアーカイブの展開 | `rubyzip` gem が未インストールの際にフォールバック利用 |
 
 ### 2.3 Rubyライブラリ (Gem) 依存性
-本ツールは外部gemなし（Ruby標準ライブラリのみ）でも動作するように二重のフォールバック機構を備えています。
+gem は必須。版は `Gemfile.lock` で固定し、`bundle install` で入れる。
 
-| Gem名 | 優先度 | 役割 | 未インストール時のフォールバック |
-| :--- | :---: | :---: | :--- |
-| **nokogiri** | 推奨 | HTMLパーシング、DOMツリー走査・属性操作 | 正規表現によるテキスト置換 |
-| **rubyzip** | 推奨 | ZIPファイルの安全なインメモリ展開 | システムの `unzip -q` コマンド |
+| Gem名 | 役割 |
+| :--- | :--- |
+| **nokogiri** | HTMLパーシング、DOMツリー走査・属性操作 |
+| **rubyzip** | ZIPファイルの展開 |
+
+`Gemfile.lock` は arm64-darwin・x86_64-darwin・x86_64-linux-gnu のビルド済み nokogiri を持つ。
+
+### 2.4 起動時の確認 (Preflight)
+処理の前に以下を確かめる。満たさなければ直し方を表示し、終了コード 1 で止まる（§8）。
+1. Ruby が 3.2 以上。
+2. `Gemfile.lock` の gem を読み込める。`BUNDLE_GEMFILE` が未指定ならツールと同じフォルダの `Gemfile` を使う。
+3. Chrome の実行ファイルがある（§9 の自動検出、または `--chrome-path`）。
+4. `<Chrome> --version` の主版が 131 以上。版を読めない時も止まる。
 
 ---
 
@@ -197,7 +208,7 @@ A4サイズ（210mm × 297mm）を基準としたマージン定義：
 | **カスタム値** | `--margin 10mm` / `--margin 15mm 20mm` | 渡された文字列をそのままCSS値に適用 | ユーザー任意のCSS余白指定 |
 
 ### 5.3 ヘッダー・フッター仕様 (Headers & Footers)
-CSS Paged Media Module Level 3 のマージンボックスを利用してレンダリングされます（※Chromiumエンジンにおけるマージンボックス対応のため、Google Chrome 131 以降の利用を推奨します）：
+CSS Paged Media Module Level 3 のマージンボックスを利用してレンダリングされます（Chrome 131 以降が必須。§2.2）：
 
 - **ヘッダー (`@top-right` / `@top-left`)**:
   - デフォルト表示位置: 右上 (`@top-right`)
@@ -276,10 +287,14 @@ macOSのFinderからダブルクリックで実行可能なシェルスクリプ
 
 | エラー状況 | 発生箇所 | 処理内容・通知メッセージ | 終了コード |
 | :--- | :--- | :--- | :---: |
+| Ruby が 3.2 未満 | `preflight!` | `Ruby 3.2 以上が必要です(現在: <版> <パス>)。` と Homebrew の Ruby の案内 | 1 |
+| gem を読み込めない | `preflight!` | `必要な gem を読み込めません: <理由>` と `bundle install` の案内 | 1 |
+| Chrome実行バイナリが見つからない | `preflight!` | `Google Chrome が見つかりません。` と `--chrome-path` の案内 | 1 |
+| Chrome のバージョンを読めない | `preflight!` | `Chrome のバージョンを確認できません: <PATH>` | 1 |
+| Chrome が 131 未満 | `preflight!` | `Chrome 131 以降が必要です(現在: <--version の出力>)。` | 1 |
 | 対象ファイル/フォルダが存在しない | `convert` 初期処理 | `指定されたファイルまたはフォルダが存在しません: <PATH>` | 1 |
-| Chrome実行バイナリが見つからない | `find_chrome` | `Google Chrome が見つかりませんでした。/Applications/Google Chrome.app がインストールされていることを確認してください。` | 1 |
 | 対象内にHTMLファイルが1件も存在しない | HTMLファイル走査 | `フォルダ内にHTMLファイルが見つかりませんでした: <PATH>` | 1 |
-| ZIP展開失敗 | `extract_zip` | `ZIP解凍に失敗しました: <PATH>` | 1 |
+| ZIP内に展開先の外を指すエントリがある | `extract_zip` | `不正なZIPエントリです (Zip Slip防止): <NAME>` | 1 |
 | ChromeによるPDF出力の失敗 | Chromeプロセス実行 | `ChromeのPDF出力処理でエラーが発生しました: <標準エラー出力内容>` | 1 |
 | PDFファイルが生成されていない | 出力確認 | `PDFファイルが生成されませんでした。` | 1 |
 | 未指定・空入力 | CLI引数パース | `入力が指定されていません。終了します。` | 1 |
