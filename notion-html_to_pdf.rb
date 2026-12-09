@@ -13,11 +13,52 @@ require 'tmpdir'
 require 'uri'
 require 'pathname'
 require 'open3'
-require 'nokogiri'
-require 'zip'
 
 module NotionToPdf
+  MIN_RUBY = '3.2'
+  MIN_CHROME = 131
+
   module_function
+
+  # 動作環境を着手前に確かめ、満たさなければ直し方を示して止める。Chrome の実行ファイルを返す
+  def preflight!(chrome_path)
+    if Gem::Version.new(RUBY_VERSION) < Gem::Version.new(MIN_RUBY)
+      abort "❌ Ruby #{MIN_RUBY} 以上が必要です(現在: #{RUBY_VERSION} #{RbConfig.ruby})。\n" \
+            '   macOS は Homebrew の Ruby を使ってください(brew install ruby)。'
+    end
+
+    begin
+      ENV['BUNDLE_GEMFILE'] ||= File.expand_path('Gemfile', __dir__)
+      require 'bundler'
+      Bundler.setup(:default)
+      require 'nokogiri'
+      require 'zip'
+    rescue LoadError, StandardError => e
+      abort "❌ 必要な gem を読み込めません: #{e.message.strip}\n" \
+            "   次を実行してください: cd \"#{__dir__}\" && bundle install"
+    end
+
+    chrome = chrome_path ? File.expand_path(chrome_path) : find_chrome
+    unless chrome && File.file?(chrome) && File.executable?(chrome)
+      abort "❌ Google Chrome が見つかりません#{chrome_path ? ": #{chrome}" : ''}。\n" \
+            "   Chrome #{MIN_CHROME} 以降を入れるか、--chrome-path で実行ファイルを指定してください。"
+    end
+
+    out, status = begin
+      Open3.capture2e(chrome, '--version')
+    rescue SystemCallError => e
+      [e.message, nil]
+    end
+    major = out[/(\d+)\.\d+\.\d+/, 1]
+    unless status&.success? && major
+      abort "❌ Chrome のバージョンを確認できません: #{chrome}\n   --version の出力: #{out.strip}"
+    end
+    if major.to_i < MIN_CHROME
+      abort "❌ Chrome #{MIN_CHROME} 以降が必要です(現在: #{out.strip})。\n   Chrome を更新してください。"
+    end
+
+    chrome
+  end
 
   def find_chrome
     candidates = [
@@ -239,14 +280,9 @@ module NotionToPdf
     h
   end
 
-  def convert(input_path, output_pdf: nil, include_toc: false, margin: true, open_toggles: true, show_subpage_covers: false, header_footer: true, header: true, footer: true, header_title: nil, header_align: 'right', chrome_path: nil, auto_open: false)
+  def convert(input_path, output_pdf: nil, include_toc: false, margin: true, open_toggles: true, show_subpage_covers: false, header_footer: true, header: true, footer: true, header_title: nil, header_align: 'right', chrome_path:, auto_open: false)
     input_path = clean_terminal_path(input_path)
     raise "指定されたファイルまたはフォルダが存在しません: #{input_path}" unless File.exist?(input_path)
-
-    chrome_bin = chrome_path || find_chrome
-    if chrome_bin.nil? || !File.exist?(chrome_bin)
-      raise "Google Chrome が見つかりませんでした。\n/Applications/Google Chrome.app がインストールされていることを確認してください。"
-    end
 
     temp_dir = nil
     master_html_path = nil
@@ -1217,7 +1253,7 @@ module NotionToPdf
       puts "   出力先: #{output_pdf}"
 
       cmd = [
-        chrome_bin,
+        chrome_path,
         '--headless=new',
         '--disable-gpu',
         '--allow-file-access-from-files',
@@ -1339,6 +1375,7 @@ if __FILE__ == $PROGRAM_NAME
   end
 
   parser.parse!
+  chrome_bin = NotionToPdf.preflight!(options[:chrome_path])
 
   input_path = ARGV.shift
   if input_path.nil? || input_path.strip.empty?
@@ -1381,7 +1418,7 @@ if __FILE__ == $PROGRAM_NAME
       footer: options[:footer],
       header_title: options[:header_title],
       header_align: options[:header_align],
-      chrome_path: options[:chrome_path],
+      chrome_path: chrome_bin,
       auto_open: options[:auto_open]
     )
   rescue StandardError => e
