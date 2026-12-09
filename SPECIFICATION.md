@@ -262,6 +262,7 @@ Notion本文中で改ページを行いたい場合、独立した1段落（ブ�
 | `--keep-toggles-closed` | なし | - | トグルリストを自動展開せず、閉じた状態のまま印刷する。 |
 | `--chrome-path` | 文字列 (Path) | 自動検出 | 使用するGoogle Chrome / Chromiumの実行バイナリパスを手動指定。 |
 | `--open` | なし | 無効 | PDF生成完了後、macOS標準のプレビュー（Preview.app）で自動表示。 |
+| `--version` | なし | - | `notion-html_to_pdf <版>` を表示して終了。 |
 | `-h, --help` | なし | - | ヘルプメッセージを表示して終了。 |
 
 ### 7.3 対話モード (Interactive Mode)

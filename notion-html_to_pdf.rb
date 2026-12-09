@@ -15,6 +15,7 @@ require 'pathname'
 require 'open3'
 
 module NotionToPdf
+  VERSION = '1.0.0'
   MIN_RUBY = '3.2'
   MIN_CHROME = 131
 
@@ -1366,6 +1367,11 @@ if __FILE__ == $PROGRAM_NAME
 
     opts.on('--open', 'PDF生成後にプレビュー（Preview.app）で開く') do
       options[:auto_open] = true
+    end
+
+    opts.on('--version', 'バージョンを表示') do
+      puts "notion-html_to_pdf #{NotionToPdf::VERSION}"
+      exit 0
     end
 
     opts.on('-h', '--help', 'ヘルプメッセージを表示') do

@@ -32,12 +32,15 @@ Notionから「サブページを含める」形式でHTMLエクスポートし�
 
 ## インストール
 
+[GitHub Releases の最新版](https://github.com/kekosh/notion-html_to_pdf/releases/latest)から Source code（zip または tar.gz）を取得して展開し、そのフォルダで以下を実行します。
+
 ```bash
-git clone https://github.com/kekosh/notion-html_to_pdf.git
-cd notion-html_to_pdf
 bundle config set --local path vendor/bundle
 bundle install
+ruby notion-html_to_pdf.rb --version
 ```
+
+`--version` で取得した版が表示されれば完了です。
 
 - gem はツールのフォルダ内（`vendor/bundle`）に入ります。管理者権限は要りません。
 - macOS 標準の Ruby（`/usr/bin/ruby`）は版が古く動きません。Homebrew の Ruby を使います（`brew install ruby` の後、表示される案内に従って PATH を通す）。
@@ -123,6 +126,7 @@ Notion内で「ここから新しいページに送りたい」という箇所�
         --keep-toggles-closed        トグルリストを自動展開せず閉じたままにする
         --chrome-path PATH           Google Chrome の実行ファイルパスを手動指定
         --open                       PDF生成後にプレビュー（Preview.app）で開く
+        --version                    バージョンを表示
     -h, --help                       ヘルプメッセージを表示
 ```
 
