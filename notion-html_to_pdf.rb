@@ -89,11 +89,18 @@ module NotionToPdf
       target_root = File.expand_path(target_dir) + File::SEPARATOR
       Zip::File.open(zip_path) do |zip_file|
         zip_file.each do |entry|
-          fpath = File.expand_path(File.join(target_dir, entry.name))
-          raise "不正なZIPエントリです (Zip Slip防止): #{entry.name}" unless fpath.start_with?(target_root)
+          # Notion の ZIP は UTF-8 フラグ無しの UTF-8 名
+          name = entry.name.dup.force_encoding('UTF-8').unicode_normalize(:nfc)
+          fpath = File.expand_path(File.join(target_dir, name))
+          raise "不正なZIPエントリです (Zip Slip防止): #{name}" unless fpath.start_with?(target_root)
 
+          if entry.directory?
+            FileUtils.mkdir_p(fpath)
+            next
+          end
           FileUtils.mkdir_p(File.dirname(fpath))
-          zip_file.extract(entry, fpath) unless File.exist?(fpath)
+          # rubyzip 2.x / 3.x で extract の引数仕様が違うため、ストリームから書き出す
+          File.open(fpath, 'wb') { |out| entry.get_input_stream { |is| IO.copy_stream(is, out) } } unless File.exist?(fpath)
         end
       end
     else
@@ -1562,7 +1569,7 @@ if __FILE__ == $PROGRAM_NAME
       auto_open: options[:auto_open]
     )
   rescue StandardError => e
-    warn "\n❌ エラーが発生しました: #{e.message}"
+    warn "\n❌ エラーが発生しました: #{e.message.dup.force_encoding('UTF-8').scrub}"
     exit 1
   end
 end
