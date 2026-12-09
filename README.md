@@ -1,6 +1,6 @@
 # notion-html_to_pdf
 
-Notionから「サブページを含める」形式でHTMLエクスポートしたファイル群を、1つのまとまった高品質なPDFドキュメントに変換・結合するMac用ツールです（Ruby製）。
+Notionから「サブページを含める」形式でHTMLエクスポートしたファイル群を、1つのまとまった高品質なPDFドキュメントに変換・結合する macOS / Linux 用ツールです（Ruby製）。
 
 ---
 
@@ -13,9 +13,38 @@ Notionから「サブページを含める」形式でHTMLエクスポートし�
 - 🔗 **内部リンク維持**: サブページへのリンクをPDF内の該当ページへジャンプするアンカーリンクに自動変換
 - 🖼️ **画像・アセット完全表示**: カバー画像、アイコン、埋め込み画像、図のローカルパスを自動解決
 - 📂 **トグルの自動展開**: Notionのトグルリスト（`<details>`）を印刷用に自動展開し、内容の抜け漏れを防止
-- 📄 **ヘッダー・フッター付与**: ヘッダーにファイル名（右上）、フッターにページ番号（中央 ` - No - ` 形式、例: ` - 1 - `）を自動出力（※要 Google Chrome 131 以降）
+- 📄 **ヘッダー・フッター付与**: ヘッダーにファイル名（右上）、フッターにページ番号（中央 ` - No - ` 形式、例: ` - 1 - `）を自動出力
 - ✂️ **任意の改ページ指定**: Notion上で `[改ページ]` または `[pagebreak]` と書くだけで意図した箇所で強制改ページ可能
 - 🖨️ **Notion純正デザインの再現**: NotionのスタイルシートとA4印刷用レイアウト（適切な改ページ制御）を融合
+
+---
+
+## 動作環境
+
+| 項目 | 要件 |
+| :--- | :--- |
+| OS | macOS / Linux |
+| Ruby | 3.2 以上 |
+| Google Chrome | 131 以降（Chromium・Brave も可。`--chrome-path` で指定） |
+| gem | nokogiri・rubyzip（必須。版は `Gemfile.lock` で固定） |
+
+起動時に上記を確かめ、満たさなければ直し方を表示して止まります。詳細は [SPECIFICATION.md §2](SPECIFICATION.md#2-システム要件と前提条件-system-requirements)。
+
+## インストール
+
+```bash
+git clone https://github.com/kekosh/notion-html_to_pdf.git
+cd notion-html_to_pdf
+bundle config set --local path vendor/bundle
+bundle install
+```
+
+- gem はツールのフォルダ内（`vendor/bundle`）に入ります。管理者権限は要りません。
+- macOS 標準の Ruby（`/usr/bin/ruby`）は版が古く動きません。Homebrew の Ruby を使います（`brew install ruby` の後、表示される案内に従って PATH を通す）。
+
+## Notionからのエクスポート
+
+ページ右上の「…」→「エクスポート」で、形式を「HTML」にし、「サブページを含める」をオンにします。ダウンロードした ZIP をそのまま渡せます。
 
 ---
 
