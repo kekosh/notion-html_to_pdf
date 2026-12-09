@@ -1,6 +1,6 @@
 # notion-html_to_pdf
 
-Notionから「サブページを含める」形式でHTMLエクスポートしたファイル群を、1つのまとまった高品質なPDFドキュメントに変換・結合するMac用ツールです（Ruby製）。
+Notionから「サブページを含める」形式でHTMLエクスポートしたファイル群を、1つのまとまった高品質なPDFドキュメントに変換・結合する macOS / Linux 用ツールです（Ruby製）。
 
 ---
 
@@ -13,9 +13,42 @@ Notionから「サブページを含める」形式でHTMLエクスポートし�
 - 🔗 **内部リンク維持**: サブページへのリンクをPDF内の該当ページへジャンプするアンカーリンクに自動変換
 - 🖼️ **画像・アセット完全表示**: カバー画像、アイコン、埋め込み画像、図のローカルパスを自動解決
 - 📂 **トグルの自動展開**: Notionのトグルリスト（`<details>`）を印刷用に自動展開し、内容の抜け漏れを防止
-- 📄 **ヘッダー・フッター付与**: ヘッダーにファイル名（右上）、フッターにページ番号（中央 ` - No - ` 形式、例: ` - 1 - `）を自動出力（※要 Google Chrome 131 以降）
+- 📄 **ヘッダー・フッター付与**: ヘッダーにファイル名（右上）、フッターにページ番号（中央 ` - No - ` 形式、例: ` - 1 - `）を自動出力
 - ✂️ **任意の改ページ指定**: Notion上で `[改ページ]` または `[pagebreak]` と書くだけで意図した箇所で強制改ページ可能
 - 🖨️ **Notion純正デザインの再現**: NotionのスタイルシートとA4印刷用レイアウト（適切な改ページ制御）を融合
+
+---
+
+## 動作環境
+
+| 項目 | 要件 |
+| :--- | :--- |
+| OS | macOS / Linux |
+| Ruby | 3.2 以上 |
+| Google Chrome | 131 以降（Chromium・Brave も可。`--chrome-path` で指定） |
+| gem | nokogiri・rubyzip（必須。版は `Gemfile.lock` で固定） |
+
+起動時に上記を確かめ、満たさなければ直し方を表示して止まります。詳細は [SPECIFICATION.md §2](SPECIFICATION.md#2-システム要件と前提条件-system-requirements)。
+
+## インストール
+
+[GitHub Releases の最新版](https://github.com/kekosh/notion-html_to_pdf/releases/latest)から Source code（zip または tar.gz）を取得して展開し、そのフォルダで以下を実行します。
+
+```bash
+bundle config set --local path vendor/bundle
+bundle config set --local without test
+bundle install
+ruby notion-html_to_pdf.rb --version
+```
+
+`--version` で取得した版が表示されれば完了です。
+
+- gem はツールのフォルダ内（`vendor/bundle`）に入ります。管理者権限は要りません。
+- macOS 標準の Ruby（`/usr/bin/ruby`）は版が古く動きません。Homebrew の Ruby を使います（`brew install ruby` の後、表示される案内に従って PATH を通す）。
+
+## Notionからのエクスポート
+
+ページ右上の「…」→「エクスポート」で、形式を「HTML」にし、「サブページを含める」をオンにします。ダウンロードした ZIP をそのまま渡せます。
 
 ---
 
@@ -94,6 +127,7 @@ Notion内で「ここから新しいページに送りたい」という箇所�
         --keep-toggles-closed        トグルリストを自動展開せず閉じたままにする
         --chrome-path PATH           Google Chrome の実行ファイルパスを手動指定
         --open                       PDF生成後にプレビュー（Preview.app）で開く
+        --version                    バージョンを表示
     -h, --help                       ヘルプメッセージを表示
 ```
 
@@ -104,3 +138,4 @@ Notion内で「ここから新しいページに送りたい」という箇所�
 - [notion-html_to_pdf.rb](notion-html_to_pdf.rb): 変換エンジンのスクリプト本体
 - [notion-html_to_pdf.command](notion-html_to_pdf.command): Finder用ランチャー
 - [SPECIFICATION.md](SPECIFICATION.md): 詳細仕様書
+- [test/smoke_test.rb](test/smoke_test.rb): 合成のエクスポートで変換を確かめるテスト（`bundle exec ruby test/smoke_test.rb`。test グループの gem が要る）
