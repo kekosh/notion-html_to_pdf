@@ -36,6 +36,7 @@ Notionから「サブページを含める」形式でHTMLエクスポートし�
 
 ```bash
 bundle config set --local path vendor/bundle
+bundle config set --local without test
 bundle install
 ruby notion-html_to_pdf.rb --version
 ```
@@ -137,3 +138,4 @@ Notion内で「ここから新しいページに送りたい」という箇所�
 - [notion-html_to_pdf.rb](notion-html_to_pdf.rb): 変換エンジンのスクリプト本体
 - [notion-html_to_pdf.command](notion-html_to_pdf.command): Finder用ランチャー
 - [SPECIFICATION.md](SPECIFICATION.md): 詳細仕様書
+- [test/smoke_test.rb](test/smoke_test.rb): 合成のエクスポートで変換を確かめるテスト（`bundle exec ruby test/smoke_test.rb`。test グループの gem が要る）
