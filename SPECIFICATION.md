@@ -134,12 +134,20 @@ Notion純正のPDFエクスポート機能やブラウザ印刷では以下の�
    - コールアウト内部の文字数と画像サイズ（macOS標準の `sips` 等を安全に呼び出して取得）から高さを事前推定（`estimate_callout_height`）。
    - コールアウトが1ページ（約650pt）内に収まる場合は `.callout-atomic` クラスを付与し、途中で改ページされないようにブロック。
    - 1ページを超える巨大なコールアウトの場合は、内部の画像ブロック（`figure`）ごとに複数の `<aside class="callout callout-atomic">` に分割し、改ページ時のレイアウト崩れ・アイコン重複を防止。
+7. **末尾の空段落の除去**:
+   - `.page-body` 末尾の空 `<p>` を除去。ページ末にはみ出して白紙ページになるのを防ぐ。
+8. **太字段落の見出し扱い**:
+   - 太字だけの40字以下の段落に `p.pseudo-heading` を付与し、見出しと同じく直後での改ページを抑止。
 
 #### Step 5: 目次 (Table of Contents) の生成 (`--toc`)
 - オプション有効時、先頭にクリック可能な目次ページ（階層に応じたインデント幅: `depth * 24px`、親=📘 / 子=📄 アイコン）を自動挿入。
 
 #### Step 6: 統合マスターHTMLの組み立て
 - 各HTMLから抽出された `@import` ルールを最上部にまとめ、Notion標準CSS、印刷最適化CSS（後述）、および全ページのセクションDIVを1つのHTMLファイル（`_merged_notion_master.html`）に集約。
+
+- 読込時（`load`）に実行するスクリプトを埋め込む。印刷と同じ本文幅（`calc(210mm - 左右余白)`）で各ブロックの高さを計測し、次を行う：
+  - 見出し（`h1`〜`h4`、`p.pseudo-heading`、表・リスト直前の100字以下の段落）とそれに続く見出し、直後のブロックが本文高さの97%に収まる場合だけ `div.keep-with-next` で包む。収まらない塊は包まない。
+  - ページ先頭（タイトル・説明・最初の塊）がわずかに1ページを超える場合、最初の塊の画像を縮小して収める。縮小は最大30%で、それを超える場合は縮小しない。
 
 #### Step 7: Headless ChromeによるPDFレンダリング
 - 以下の引数を指定してHeadless Chromeを実行：
@@ -174,6 +182,9 @@ Notion純正のPDFエクスポート機能やブラウザ印刷では以下の�
 | テーブル (`table`) | `break-inside: auto;` / `thead { display: table-header-group; }` | 複数ページにまたがる表でヘッダー行を次ページ先頭に再表示 |
 | アトミックコールアウト (`.callout-atomic`) | `break-inside: avoid !important;` | コールアウトボックス枠の分断を防止 |
 | 強制改ページ (`.force-page-break`) | `break-before: page !important; height: 0; margin: 0;` | ユーザーの意図した位置での確実な改ページ |
+| 見出しと直後のブロック (`.keep-with-next`) | `break-inside: avoid !important;` | 見出しと直後の表・コールアウト等の泣き別れを防止（1ページに収まる塊だけに付与） |
+| 太字段落の見出し (`p.pseudo-heading`) | `break-after: avoid !important;` | 見出しタグでない段落見出しの孤立を防止 |
+| 表の先頭3行・末尾行 (`tbody tr:nth-child(-n+3)`, `tbody tr:last-child`) | `break-before: avoid !important;` | 見出し行だけ・末尾1行だけが別ページに分かれるのを防止 |
 
 ### 5.2 余白設定プリセット (Margin Settings)
 A4サイズ（210mm × 297mm）を基準としたマージン定義：

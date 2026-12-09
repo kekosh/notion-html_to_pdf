@@ -59,6 +59,27 @@ module NotionToPdf
     File.expand_path(p)
   end
 
+  # NFC で扱うパスを実在のパスへ解決する (macOS 以外は NFC/NFD を区別するため)
+  def fs_path(path)
+    return path if File.exist?(path)
+
+    @fs_path_cache ||= {}
+    return @fs_path_cache[path] if @fs_path_cache.key?(path)
+
+    cur = '/'
+    path.split('/').reject(&:empty?).each do |comp|
+      cand = File.join(cur, comp)
+      unless File.exist?(cand)
+        hit = (Dir.children(cur) rescue []).find { |c| c.unicode_normalize(:nfc) == comp.unicode_normalize(:nfc) }
+        return @fs_path_cache[path] = path unless hit
+
+        cand = File.join(cur, hit)
+      end
+      cur = cand
+    end
+    @fs_path_cache[path] = cur
+  end
+
   def to_file_uri(abs_path)
     'file://' + URI::DEFAULT_PARSER.escape(File.expand_path(abs_path))
   end
@@ -311,7 +332,7 @@ module NotionToPdf
       # 各ページのメタデータを解析
       pages = {}
       all_html_files.each do |hpath|
-        content = File.read(hpath, encoding: 'UTF-8', invalid: :replace, undef: :replace, replace: '')
+        content = File.read(fs_path(hpath), encoding: 'UTF-8', invalid: :replace, undef: :replace, replace: '')
         file_stem = File.basename(hpath, '.*')
         file_dir = File.dirname(hpath)
 
@@ -413,6 +434,15 @@ module NotionToPdf
                      margin.to_s
                    end
 
+      # 本文領域 (A4 から余白を引いた高さ・幅)。改ページ制御の計測に使う
+      m = margin_css.split
+      m = ['0'] if m.empty?
+      m_top = m[0]
+      m_right = m[1] || m_top
+      m_bottom = m[2] || m_top
+      m_left = m[3] || m_right
+      page_box_css = ":root { --page-h: calc(297mm - #{m_top} - #{m_bottom}); --page-w: calc(210mm - #{m_left} - #{m_right}); }"
+
       margin_desc = case margin_css
                     when '12mm 10mm 12mm 10mm'
                       'なし (コンパクト: 上下12mm / 左右10mm)'
@@ -474,7 +504,8 @@ module NotionToPdf
           #{header_rule}
           #{footer_rule}
         }
-        @media print {
+        #{page_box_css}
+        @media all {
           body {
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
@@ -592,7 +623,7 @@ module NotionToPdf
           /* 3. 画像のサイズ設定 */
           img {
             max-width: 100% !important;
-            max-height: 100vh !important;
+            max-height: var(--page-h) !important;
             height: auto !important;
             object-fit: contain;
             break-inside: avoid !important;
@@ -601,7 +632,7 @@ module NotionToPdf
           img.page-cover-image {
             width: 100% !important;
             height: auto !important;
-            max-height: 30vh !important;
+            max-height: calc(var(--page-h) * 0.3) !important;
             object-fit: contain !important;
             object-position: center !important;
           }
@@ -750,6 +781,26 @@ module NotionToPdf
             display: none !important;
           }
 
+          /* 8. 見出しと直後のブロックの泣き別れ防止 (keep-with-next は読込時のスクリプトが計測して付与) */
+          .keep-with-next {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
+          .keep-with-next > .callout:last-child + .callout,
+          .keep-with-next:has(> .callout:last-child) + .callout {
+            margin-top: 0.5rem !important;
+          }
+          p.pseudo-heading {
+            break-after: avoid !important;
+            page-break-after: avoid !important;
+          }
+          /* 9. 表: 見出し行と先頭3行を同じページに、末尾は2行以上を次ページへ */
+          table tbody tr:nth-child(-n+3),
+          table tbody tr:last-child {
+            break-before: avoid !important;
+            page-break-before: avoid !important;
+          }
+
           details {
             display: block !important;
           }
@@ -812,7 +863,11 @@ module NotionToPdf
         article.page {
           max-width: 100% !important;
           padding: 0 !important;
-          margin: 0 0 20px 0 !important;
+          margin: 0 !important;
+        }
+        html.n2p-measure body {
+          width: var(--page-w) !important;
+          max-width: none !important;
         }
         .toc-container {
           padding: 10px 0 30px 0;
@@ -921,7 +976,7 @@ module NotionToPdf
 
             clean_src = src.split('?').first.split('#').first
             unquoted = URI::DEFAULT_PARSER.unescape(clean_src)
-            abs_asset = File.expand_path(File.join(page_dir, unquoted))
+            abs_asset = fs_path(File.expand_path(File.join(page_dir, unquoted)))
             el['src'] = to_file_uri(abs_asset) if File.exist?(abs_asset)
           end
 
@@ -939,7 +994,7 @@ module NotionToPdf
               else
                 clean_url = raw_url.split('?').first.split('#').first
                 unquoted = URI::DEFAULT_PARSER.unescape(clean_url)
-                abs_asset = File.expand_path(File.join(page_dir, unquoted))
+                abs_asset = fs_path(File.expand_path(File.join(page_dir, unquoted)))
                 File.exist?(abs_asset) ? "#{prefix}#{to_file_uri(abs_asset)}#{suffix}" : Regexp.last_match(0)
               end
             end
@@ -1056,6 +1111,22 @@ module NotionToPdf
               new_callouts.each { |nc| callout.add_previous_sibling(nc) }
               callout.remove
             end
+          end
+
+          # 末尾の空段落を除去 (ページ末にはみ出すと白紙ページになる)
+          article.css('.page-body').each do |pb|
+            while (last = pb.element_children.last) && last.name == 'p' && last.text.strip.empty? && !last.at_css('img')
+              last.remove
+            end
+          end
+
+          # 太字だけの短い段落を見出し相当として扱う (直後のブロックと泣き別れさせない)
+          article.css('.page-body > p').each do |p_node|
+            kids = p_node.children.reject { |c| c.text? && c.text.strip.empty? }
+            next unless kids.size == 1 && %w[strong b].include?(kids[0].name)
+            next if p_node.text.strip.empty? || p_node.text.strip.length > 40
+
+            p_node['class'] = ((p_node['class'] || '').split + ['pseudo-heading']).uniq.join(' ')
           end
 
           body_html = article.to_html(save_with: Nokogiri::XML::Node::SaveOptions::AS_HTML)
@@ -1224,6 +1295,77 @@ module NotionToPdf
         end
       end
 
+      # 読込時に印刷と同じ幅で各ブロックの高さを計測し、
+      # 見出し(+連続する見出し)と直後のブロックが1ページに収まる場合だけ keep-with-next で包む
+      keep_script = <<~JS
+        <script>
+        window.addEventListener('load', function () {
+          var root = document.documentElement;
+          root.classList.add('n2p-measure');
+          var probe = document.createElement('div');
+          probe.style.cssText = 'position:absolute;visibility:hidden;width:1px;height:var(--page-h)';
+          document.body.appendChild(probe);
+          var PH = probe.getBoundingClientRect().height * 0.97;
+          probe.remove();
+          function isHead(el) {
+            if (/^H[1-4]$/.test(el.tagName) && !el.classList.contains('page-title')) return true;
+            if (el.classList.contains('pseudo-heading')) return true;
+            // 表・リストの直前の短い段落 (「仕様」「以下の通り」等のラベル・導入文) は見出しとして扱う
+            var next = el.nextElementSibling;
+            var len = el.textContent.trim().length;
+            return el.tagName === 'P' && next && /^(TABLE|UL|OL)$/.test(next.tagName) && len > 0 && len <= 100;
+          }
+          function wrap(els) {
+            var w = document.createElement('div');
+            w.className = 'keep-with-next';
+            els[0].parentNode.insertBefore(w, els[0]);
+            els.forEach(function (e) { w.appendChild(e); });
+            return w;
+          }
+          var plans = [];
+          document.querySelectorAll('.page-body').forEach(function (body) {
+            var kids = Array.prototype.slice.call(body.children);
+            for (var i = 0; i < kids.length; i++) {
+              if (!isHead(kids[i])) continue;
+              var j = i;
+              while (j + 1 < kids.length && isHead(kids[j + 1])) j++;
+              if (j + 1 >= kids.length) { i = j; continue; }
+              var h = kids[j + 1].getBoundingClientRect().bottom - kids[i].getBoundingClientRect().top;
+              if (h <= PH) plans.push(kids.slice(i, j + 2));
+              i = j + 1;
+            }
+          });
+          plans.forEach(wrap);
+
+          // ページ先頭(タイトル+説明+最初の塊)が1ページを少しだけ超える場合、
+          // 最初の塊の画像を縮小してタイトルだけのページを作らない (縮小は最大30%)
+          document.querySelectorAll('.notion-page-container').forEach(function (c) {
+            var body = c.querySelector('.page-body');
+            if (!body) return;
+            var kids = Array.prototype.slice.call(body.children);
+            var k = kids.findIndex(function (e) { return e.classList.contains('keep-with-next'); });
+            if (k < 0 || k > 2) return;
+            var top = c.getBoundingClientRect().top;
+            var over = kids[k].getBoundingClientRect().bottom - top - PH;
+            if (over <= 0) return;
+            var imgs = Array.prototype.slice.call(kids[k].querySelectorAll('img')).filter(function (im) {
+              return im.getBoundingClientRect().height > 80;
+            });
+            var total = imgs.reduce(function (s, im) { return s + im.getBoundingClientRect().height; }, 0);
+            if (total <= 0) return;
+            var scale = (total - over - 8) / total;
+            if (scale < 0.7) return;
+            imgs.forEach(function (im) {
+              var r = im.getBoundingClientRect();
+              im.style.setProperty('max-height', Math.floor(r.height * scale) + 'px', 'important');
+              im.style.setProperty('width', 'auto', 'important');
+            });
+          });
+          root.classList.remove('n2p-measure');
+        });
+        </script>
+      JS
+
       # マスターHTMLの生成
       master_html = <<~HTML
         <!DOCTYPE html>
@@ -1240,6 +1382,7 @@ module NotionToPdf
         </head>
         <body class="sans">
           #{merged_sections.join("\n")}
+          #{keep_script}
         </body>
         </html>
       HTML
